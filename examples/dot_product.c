@@ -5,6 +5,19 @@
 
 #define BLOCK_SIZE 8
 
+// /!\ threadIdx (and blockIdx) are privatized and must be passed as arguments
+__device__ void reduce(float *sdata, int tid) {
+    // This doesn't work because it reads the non-privatized threadIdx:
+    // int tid = threadIdx.x;
+    // assert(threadIdx.x == 0);
+    for (int i = blockDim.x / 2; i > 0; i /= 2) {
+        if (tid < i) {
+            sdata[tid] += sdata[tid + i];
+        }
+        __syncthreads();
+    }
+}
+
 KERNEL(dot, (const float *a, const float *b, float *c, int n),
     __shared__ float sdata[BLOCK_SIZE];)
     int gid = blockIdx.x * blockDim.x + threadIdx.x;
@@ -18,13 +31,7 @@ KERNEL(dot, (const float *a, const float *b, float *c, int n),
 
     sdata[tid] = tmp;
     __syncthreads();
-
-    for (int i = blockDim.x / 2; i > 0; i /= 2) {
-        if (tid < i) {
-            sdata[tid] += sdata[tid + i];
-        }
-        __syncthreads();
-    }
+    reduce(sdata, tid);
 
     if (tid == 0) {
         atomicAdd(c, sdata[0]);
