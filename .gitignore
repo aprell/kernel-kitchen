@@ -75,7 +75,6 @@ examples/hip/*.diff
 **/reduction
 **/reverse
 **/saxpy
-**/saxpy_dynamic
 **/scan
 **/shared
 **/stencil
