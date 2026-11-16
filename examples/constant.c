@@ -13,7 +13,9 @@ KERNEL(sum, (float *results))
         res += numbers[i];
     }
 
-    results[idx] = res / (idx + 1);
+    if (idx < N) {
+        results[idx] = res / (idx + 1);
+    }
 END_KERNEL
 
 int main(void) {

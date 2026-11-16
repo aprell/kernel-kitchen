@@ -14,7 +14,9 @@ __global__ void sum(float *results) {
         res += numbers[i];
     }
 
-    results[idx] = res / (idx + 1);
+    if (idx < N) {
+        results[idx] = res / (idx + 1);
+    }
 }
 
 int main(void) {
