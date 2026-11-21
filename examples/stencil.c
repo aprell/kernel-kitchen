@@ -43,6 +43,33 @@ KERNEL(stencil_1D, (const int *in, int *out, int n),
     }
 END_KERNEL
 
+KERNEL(stencil_1D_2, (const int *in, int *out, int n),
+    __shared__ int sdata[BLOCK_SIZE + 2 * RADIUS];)
+    int gid = blockIdx.x * blockDim.x + threadIdx.x;
+    int base = blockIdx.x * blockDim.x - RADIUS;
+
+    // sdata:     [ 0][ 1][ 2][ 3][ 4][ 5][ 6][ 7][ 8][ 9][10][11][12][13]
+    // loaded by:   t0  t1  t2  t3  t4  t5  t6  t7  t0  t1  t2  t3  t4  t5
+
+    // Cooperative strided load
+    for (int i = threadIdx.x; i < BLOCK_SIZE + 2 * RADIUS; i += blockDim.x) {
+        sdata[i] = in[clamp(base + i, 0, n - 1)];
+    }
+
+    __syncthreads();
+
+    // Apply stencil
+    int res = 0;
+    for (int i = 0; i <= 2 * RADIUS; i++) {
+        res += sdata[threadIdx.x + i];
+    }
+
+    // Write back result
+    if (gid < n) {
+        out[gid] = res;
+    }
+END_KERNEL
+
 int main(void) {
     int *a, *b, *d_a, *d_b;
     int n = 1 << 5;
@@ -75,6 +102,20 @@ int main(void) {
         printf("b[%d] = %d\n", i, b[i]);
     }
 
+    stencil_1D_2(/* <<< */ dim3(ceil_div(n, BLOCK_SIZE)), dim3(BLOCK_SIZE) /* >>> */, d_b, d_a, n);
+
+    CHECK(cudaMemcpy(a, d_a, n * sizeof(int), cudaMemcpyDeviceToHost));
+
+    for (int i = 0; i < 5; i++) {
+        printf("a[%d] = %d\n", i, a[i]);
+    }
+
+    puts("...");
+
+    for (int i = n - 5; i < n; i++) {
+        printf("a[%d] = %d\n", i, a[i]);
+    }
+
     CHECK(cudaFree(d_a));
     CHECK(cudaFree(d_b));
 
@@ -95,3 +136,15 @@ int main(void) {
 // CHECK: b[29] = 7
 // CHECK: b[30] = 7
 // CHECK: b[31] = 7
+
+// CHECK: a[0] = 49
+// CHECK: a[1] = 49
+// CHECK: a[2] = 49
+// CHECK: a[3] = 49
+// CHECK: a[4] = 49
+// ...
+// CHECK: a[27] = 49
+// CHECK: a[28] = 49
+// CHECK: a[29] = 49
+// CHECK: a[30] = 49
+// CHECK: a[31] = 49
