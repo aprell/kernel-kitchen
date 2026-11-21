@@ -7,22 +7,29 @@
 #define BLOCK_SIZE 8
 #define RADIUS 3
 
-__global__ void stencil_1D(const int *in, int *out) {
+__device__ int clamp(int x, int lo, int hi) {
+    if (x < lo) return lo;
+    if (x > hi) return hi;
+    return x;
+}
+
+__global__ void stencil_1D(const int *in, int *out, int n) {
     __shared__ int sdata[BLOCK_SIZE + 2 * RADIUS];
 
     int gid = blockIdx.x * blockDim.x + threadIdx.x;
     int idx = threadIdx.x + RADIUS;
 
-    // Read data into shared memory
-    sdata[idx] = in[gid];
-    if (threadIdx.x < RADIUS) {
-        sdata[idx - RADIUS] = in[gid - RADIUS];
-        sdata[idx + BLOCK_SIZE] = in[gid + BLOCK_SIZE];
-    }
+    // sdata:     [ 0][ 1][ 2][ 3][ 4][ 5][ 6][ 7][ 8][ 9][10][11][12][13]
+    // loaded by:   t0  t1  t2  t0  t1  t2  t3  t4  t5  t6  t7  t0  t1  t2
 
-    // if (idx >= BLOCK_SIZE) {
-    //     sdata[idx + RADIUS] = in[gid + RADIUS];
-    // }
+    // Load interior elements
+    sdata[idx] = in[clamp(gid, 0, n - 1)];
+
+    // Halos, loaded by the first RADIUS threads (clamped to the boundaries)
+    if (threadIdx.x < RADIUS) {
+        sdata[idx - RADIUS] = in[clamp(gid - RADIUS, 0, n - 1)];
+        sdata[idx + BLOCK_SIZE] = in[clamp(gid + BLOCK_SIZE, 0, n - 1)];
+    }
 
     __syncthreads();
 
@@ -33,40 +40,40 @@ __global__ void stencil_1D(const int *in, int *out) {
     }
 
     // Write back result
-    out[gid] = res;
+    if (gid < n) {
+        out[gid] = res;
+    }
 }
 
 int main(void) {
     int *a, *b, *d_a, *d_b;
     int n = 1 << 5;
 
-    a = (int *)malloc((n + 2 * RADIUS)  * sizeof(int));
-    b = (int *)malloc((n + 2 * RADIUS) * sizeof(int));
-    assert(a && b);
+    a = (int *)malloc(n * sizeof(int));
+    b = (int *)malloc(n * sizeof(int));
 
-    CHECK(hipMalloc((void **)&d_a, (n + 2 * RADIUS) * sizeof(int)));
-    CHECK(hipMalloc((void **)&d_b, (n + 2 * RADIUS) * sizeof(int)));
-    assert(d_a && d_b);
+    CHECK(hipMalloc((void **)&d_a, n * sizeof(int)));
+    CHECK(hipMalloc((void **)&d_b, n * sizeof(int)));
 
-    for (int i = 0; i < n + 2 * RADIUS; i++) {
+    for (int i = 0; i < n; i++) {
         a[i] = 1;
         b[i] = -1;
     }
 
-    CHECK(hipMemcpy(d_a, a, (n + 2 * RADIUS) * sizeof(int), hipMemcpyHostToDevice));
-    CHECK(hipMemcpy(d_b, a, (n + 2 * RADIUS) * sizeof(int), hipMemcpyHostToDevice));
+    CHECK(hipMemcpy(d_a, a, n * sizeof(int), hipMemcpyHostToDevice));
+    CHECK(hipMemcpy(d_b, a, n * sizeof(int), hipMemcpyHostToDevice));
 
-    stencil_1D<<<dim3(n / BLOCK_SIZE), dim3(BLOCK_SIZE)>>>(d_a + RADIUS, d_b + RADIUS);
+    stencil_1D<<<dim3(ceil_div(n, BLOCK_SIZE)), dim3(BLOCK_SIZE)>>>(d_a, d_b, n);
 
-    CHECK(hipMemcpy(b, d_b, (n + 2 * RADIUS) * sizeof(int), hipMemcpyDeviceToHost));
+    CHECK(hipMemcpy(b, d_b, n * sizeof(int), hipMemcpyDeviceToHost));
 
-    for (int i = RADIUS; i < RADIUS + 5; i++) {
+    for (int i = 0; i < 5; i++) {
         printf("b[%d] = %d\n", i, b[i]);
     }
 
     puts("...");
 
-    for (int i = n + RADIUS - 5; i < n + RADIUS; i++) {
+    for (int i = n - 5; i < n; i++) {
         printf("b[%d] = %d\n", i, b[i]);
     }
 
@@ -79,15 +86,15 @@ int main(void) {
     return 0;
 }
 
+// CHECK: b[0] = 7
+// CHECK: b[1] = 7
+// CHECK: b[2] = 7
 // CHECK: b[3] = 7
 // CHECK: b[4] = 7
-// CHECK: b[5] = 7
-// CHECK: b[6] = 7
-// CHECK: b[7] = 7
 // ...
+// CHECK: b[27] = 7
+// CHECK: b[28] = 7
+// CHECK: b[29] = 7
 // CHECK: b[30] = 7
 // CHECK: b[31] = 7
-// CHECK: b[32] = 7
-// CHECK: b[33] = 7
-// CHECK: b[34] = 7
 
