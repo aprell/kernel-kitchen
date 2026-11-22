@@ -3,6 +3,8 @@
 #include <stdlib.h>
 #include "vgpu.h"
 
+#define RADIUS 1
+
 KERNEL(init, (int *A, int width, int height))
     int row = blockIdx.y * blockDim.y + threadIdx.y;
     int col = blockIdx.x * blockDim.x + threadIdx.x;
@@ -12,7 +14,11 @@ KERNEL(init, (int *A, int width, int height))
     }
 END_KERNEL
 
-#define RADIUS 1
+__device__ int clamp(int x, int lo, int hi) {
+    if (x < lo) return lo;
+    if (x > hi) return hi;
+    return x;
+}
 
 KERNEL(blur, (const int *A, int *B, int width, int height))
     int row = blockIdx.y * blockDim.y + threadIdx.y;
@@ -20,14 +26,12 @@ KERNEL(blur, (const int *A, int *B, int width, int height))
     if (row < height && col < width) {
         int value = 0;
         int num_values = 0;
-        for (int i = -RADIUS; i < RADIUS + 1; i++) {
-            for (int j = -RADIUS; j < RADIUS + 1; j++) {
-                int row_i = row + i;
-                int col_j = col + j;
-                if (0 <= row_i && row_i < height && 0 <= col_j && col_j < width) {
-                    value += A[row_i * width + col_j];
-                    num_values++;
-                }
+        for (int i = -RADIUS; i <= RADIUS; i++) {
+            for (int j = -RADIUS; j <= RADIUS; j++) {
+                int row_i = clamp(row + i, 0, height - 1);
+                int col_j = clamp(col + j, 0, width - 1);
+                value += A[row_i * width + col_j];
+                num_values++;
             }
         }
         B[row * width + col] = value / num_values;
@@ -48,7 +52,6 @@ int main(void) {
     int height = 45;
     int *A = (int *)malloc(width * height * sizeof(int));
     int *B = (int *)malloc(width * height * sizeof(int));
-    assert(A && B);
 
     int *d_A, *d_B;
     CHECK(cudaMalloc((void **)&d_A, width * height * sizeof(int)));
@@ -123,7 +126,7 @@ int main(void) {
 // CHECK:  861  862  863  864  865  866  867  868  869  870  871  872  873  874  875  876  877  878  879  880
 // CHECK:  881  882  883  884  885  886  887  888  889  890  891  892  893  894  895  896  897  898  899  900
 
-// CHECK:   11   12   13   14   15   16   17   18   19   20   21   22   23   24   25   26   27   28   29   29
+// CHECK:    8    8    9   10   11   12   13   14   15   16   17   18   19   20   21   22   23   24   25   26
 // CHECK:   21   22   23   24   25   26   27   28   29   30   31   32   33   34   35   36   37   38   39   39
 // CHECK:   41   42   43   44   45   46   47   48   49   50   51   52   53   54   55   56   57   58   59   59
 // CHECK:   61   62   63   64   65   66   67   68   69   70   71   72   73   74   75   76   77   78   79   79
@@ -167,4 +170,4 @@ int main(void) {
 // CHECK:  821  822  823  824  825  826  827  828  829  830  831  832  833  834  835  836  837  838  839  839
 // CHECK:  841  842  843  844  845  846  847  848  849  850  851  852  853  854  855  856  857  858  859  859
 // CHECK:  861  862  863  864  865  866  867  868  869  870  871  872  873  874  875  876  877  878  879  879
-// CHECK:  871  872  873  874  875  876  877  878  879  880  881  882  883  884  885  886  887  888  889  889
+// CHECK:  874  875  876  877  878  879  880  881  882  883  884  885  886  887  888  889  890  891  892  893

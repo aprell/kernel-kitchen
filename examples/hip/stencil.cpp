@@ -7,28 +7,27 @@
 #define BLOCK_SIZE 8
 #define RADIUS 3
 
-__device__ int clamp(int x, int lo, int hi) {
-    if (x < lo) return lo;
-    if (x > hi) return hi;
-    return x;
-}
-
 __global__ void stencil_1D(const int *in, int *out, int n) {
     __shared__ int sdata[BLOCK_SIZE + 2 * RADIUS];
 
     int gid = blockIdx.x * blockDim.x + threadIdx.x;
     int idx = threadIdx.x + RADIUS;
 
+    // BLOCK_SIZE = 8, RADIUS = 3:
+    //
+    //              left halo                                   right halo
+    //              |   |   |                                   |   |   |
+    //              v   v   v                                   v   v   v
     // sdata:     [ 0][ 1][ 2][ 3][ 4][ 5][ 6][ 7][ 8][ 9][10][11][12][13]
     // loaded by:   t0  t1  t2  t0  t1  t2  t3  t4  t5  t6  t7  t0  t1  t2
 
     // Load interior elements
-    sdata[idx] = in[clamp(gid, 0, n - 1)];
+    sdata[idx] = (gid < n) ? in[gid] : 0;
 
-    // Halos, loaded by the first RADIUS threads (clamped to the boundaries)
+    // Halos, loaded by the first RADIUS threads (zero padded)
     if (threadIdx.x < RADIUS) {
-        sdata[idx - RADIUS] = in[clamp(gid - RADIUS, 0, n - 1)];
-        sdata[idx + BLOCK_SIZE] = in[clamp(gid + BLOCK_SIZE, 0, n - 1)];
+        sdata[idx - RADIUS] = (gid - RADIUS >= 0) ? in[gid - RADIUS] : 0;
+        sdata[idx + BLOCK_SIZE] = (gid + BLOCK_SIZE < n) ? in[gid + BLOCK_SIZE] : 0;
     }
 
     __syncthreads();
@@ -51,12 +50,18 @@ __global__ void stencil_1D_2(const int *in, int *out, int n) {
     int gid = blockIdx.x * blockDim.x + threadIdx.x;
     int base = blockIdx.x * blockDim.x - RADIUS;
 
+    // BLOCK_SIZE = 8, RADIUS = 3:
+    //
+    //              left halo                                   right halo
+    //              |   |   |                                   |   |   |
+    //              v   v   v                                   v   v   v
     // sdata:     [ 0][ 1][ 2][ 3][ 4][ 5][ 6][ 7][ 8][ 9][10][11][12][13]
     // loaded by:   t0  t1  t2  t3  t4  t5  t6  t7  t0  t1  t2  t3  t4  t5
 
-    // Cooperative strided load
+    // Cooperative strided load (zero padded)
     for (int i = threadIdx.x; i < BLOCK_SIZE + 2 * RADIUS; i += blockDim.x) {
-        sdata[i] = in[clamp(base + i, 0, n - 1)];
+        int g = base + i;
+        sdata[i] = (0 <= g && g < n) ? in[g] : 0;
     }
 
     __syncthreads();
@@ -128,27 +133,27 @@ int main(void) {
     return 0;
 }
 
-// CHECK: b[0] = 7
-// CHECK: b[1] = 7
-// CHECK: b[2] = 7
+// CHECK: b[0] = 4
+// CHECK: b[1] = 5
+// CHECK: b[2] = 6
 // CHECK: b[3] = 7
 // CHECK: b[4] = 7
 // ...
 // CHECK: b[27] = 7
 // CHECK: b[28] = 7
-// CHECK: b[29] = 7
-// CHECK: b[30] = 7
-// CHECK: b[31] = 7
+// CHECK: b[29] = 6
+// CHECK: b[30] = 5
+// CHECK: b[31] = 4
 
-// CHECK: a[0] = 49
-// CHECK: a[1] = 49
-// CHECK: a[2] = 49
-// CHECK: a[3] = 49
-// CHECK: a[4] = 49
+// CHECK: a[0] = 22
+// CHECK: a[1] = 29
+// CHECK: a[2] = 36
+// CHECK: a[3] = 43
+// CHECK: a[4] = 46
 // ...
-// CHECK: a[27] = 49
-// CHECK: a[28] = 49
-// CHECK: a[29] = 49
-// CHECK: a[30] = 49
-// CHECK: a[31] = 49
+// CHECK: a[27] = 46
+// CHECK: a[28] = 43
+// CHECK: a[29] = 36
+// CHECK: a[30] = 29
+// CHECK: a[31] = 22
 
