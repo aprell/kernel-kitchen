@@ -64,6 +64,7 @@ examples/hip/*.diff
 # Executables
 **/add
 **/constant
+**/convolution
 **/dot_product
 **/hello
 **/histogram
