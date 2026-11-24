@@ -146,8 +146,31 @@ static inline void cudaMemcpy(void *dst, const void *src, size_t count, cudaMemc
     memcpy(dst, src, count);
 }
 
-#define cudaMemcpyToSymbol(dst, src, count) \
-    cudaMemcpy((void *)(dst), src, count, cudaMemcpyHostToDevice)
+#define cudaMemcpyToSymbol(...) cudaMemcpyToSymbol_(VA_NARGS(__VA_ARGS__), __VA_ARGS__)
+#define cudaMemcpyToSymbol_(n, ...) cudaMemcpyToSymbol__(n, __VA_ARGS__)
+#define cudaMemcpyToSymbol__(n, ...) cudaMemcpyToSymbol__##n(__VA_ARGS__)
+
+#define cudaMemcpyToSymbol__3(sym, src, count) \
+    cudaMemcpyToSymbol__5(sym, src, count, 0, cudaMemcpyHostToDevice)
+
+#define cudaMemcpyToSymbol__4(sym, src, count, offset) \
+    cudaMemcpyToSymbol__5(sym, src, count, offset, cudaMemcpyHostToDevice)
+
+#define cudaMemcpyToSymbol__5(sym, src, count, offset, kind) \
+    cudaMemcpy((void *)(sym) + (offset), (const void *)(src), count, kind)
+
+#define cudaMemcpyFromSymbol(...) cudaMemcpyFromSymbol_(VA_NARGS(__VA_ARGS__), __VA_ARGS__)
+#define cudaMemcpyFromSymbol_(n, ...) cudaMemcpyFromSymbol__(n, __VA_ARGS__)
+#define cudaMemcpyFromSymbol__(n, ...) cudaMemcpyFromSymbol__##n(__VA_ARGS__)
+
+#define cudaMemcpyFromSymbol__3(dst, sym, count) \
+    cudaMemcpyToSymbol__5(dst, sym, count, 0, cudaMemcpyDeviceToHost)
+
+#define cudaMemcpyFromSymbol__4(dst, sym, count, offset) \
+    cudaMemcpyToSymbol__5(dst, sym, count, offset, cudaMemcpyDeviceToHost)
+
+#define cudaMemcpyFromSymbol__5(dst, sym, count, offset, kind) \
+    cudaMemcpy((void *)(dst), (const void *)(sym) + (offset), count, kind)
 
 static inline void cudaGetDeviceCount(int *count) {
     if (count != NULL) {
