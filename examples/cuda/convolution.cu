@@ -4,8 +4,10 @@
 #include "vgpu.h"
 
 #define RADIUS 1
+#define FILTER_SIZE (2 * RADIUS + 1)
+#define WINDOW_SIZE (FILTER_SIZE * FILTER_SIZE)
 
-__constant__ int weights[2 * RADIUS + 1][2 * RADIUS + 1] = {
+__constant__ int weights[FILTER_SIZE][FILTER_SIZE] = {
     {0,  1,  0},
     {1, -4,  1},
     {0,  1,  0}
@@ -42,6 +44,53 @@ __global__ void conv_2D(const int *A, int *B, int width, int height) {
     }
 }
 
+// Unrolls every pixel's WINDOW_SIZE neighborhood into one column of a
+// WINDOW_SIZE x N matrix (N = width * height), so convolution becomes a GEMM
+__global__ void im2col(const int *A, int *cols, int width, int height) {
+    int row = blockIdx.y * blockDim.y + threadIdx.y;
+    int col = blockIdx.x * blockDim.x + threadIdx.x;
+    if (row < height && col < width) {
+        int p = row * width + col;
+        for (int i = -RADIUS; i <= RADIUS; i++) {
+            for (int j = -RADIUS; j <= RADIUS; j++) {
+                int row_i = row + i;
+                int col_j = col + j;
+                int row_k = (i + RADIUS) * FILTER_SIZE + (j + RADIUS);
+                if (0 <= row_i && row_i < height && 0 <= col_j && col_j < width) {
+                    cols[row_k * width * height + p] = A[row_i * width + col_j];
+                } else {
+                    cols[row_k * width * height + p] = 0;
+                }
+            }
+        }
+    }
+}
+
+// See matmul.c
+// For im2col convolution:
+//   A = flattened filters (M x K), B = im2col matrix (K x N), C = output image (M x N)
+//   M = number of filters (here 1), N = width * height, K = WINDOW_SIZE
+__global__ void matmul(const int *A, const int *B, int *C, int M, int N, int K) {
+    #define A(i, j) A[(i) * K + (j)] // M x K
+    #define B(i, j) B[(i) * N + (j)] // K x N
+    #define C(i, j) C[(i) * N + (j)] // M x N
+
+    int i = blockIdx.y * blockDim.y + threadIdx.y;
+    int j = blockIdx.x * blockDim.x + threadIdx.x;
+
+    if (i < M && j < N) {
+        int t = 0;
+        for (int k = 0; k < K; k++) {
+            t += A(i, k) * B(k, j);
+        }
+        C(i, j) = t;
+    }
+
+    #undef A
+    #undef B
+    #undef C
+}
+
 void print(const int *A, int width, int height) {
     for (int row = 0; row < height; row++) {
         for (int col = 0; col < width; col++) {
@@ -56,6 +105,7 @@ int main(void) {
     int height = 45;
     int *A = (int *)malloc(width * height * sizeof(int));
     int *B = (int *)malloc(width * height * sizeof(int));
+    int *C = (int *)malloc(width * height * sizeof(int));
 
     int *d_A, *d_B;
     CHECK(cudaMalloc((void **)&d_A, width * height * sizeof(int)));
@@ -75,11 +125,39 @@ int main(void) {
     print(A, width, height);
     print(B, width, height);
 
+    int *d_W, *d_cols, *d_C;
+    CHECK(cudaMalloc((void **)&d_W, WINDOW_SIZE * sizeof(int)));
+    CHECK(cudaMalloc((void **)&d_cols, WINDOW_SIZE * width * height * sizeof(int)));
+    CHECK(cudaMalloc((void **)&d_C, width * height * sizeof(int)));
+
+    CHECK(cudaMemcpyFromSymbol(d_W, weights, WINDOW_SIZE * sizeof(int), 0, cudaMemcpyDeviceToDevice));
+
+    im2col<<<thread_blocks, threads_per_block>>>(d_A, d_cols, width, height);
+
+    thread_blocks = dim3(ceil_div(width * height, 8), 1);
+    threads_per_block = dim3(8, 1);
+    matmul<<<thread_blocks, threads_per_block>>>(d_W, d_cols, d_C, 1, width * height, WINDOW_SIZE);
+
+    CHECK(cudaMemcpy(C, d_C, width * height * sizeof(int), cudaMemcpyDeviceToHost));
+
+    int x = 0;
+    for (int i = 0; i < width * height; i++) {
+        if (B[i] != C[i]) {
+            if (x++ < 5) {
+                printf("Mismatch at (%d, %d): conv = %d, im2col + matmul = %d\n", i / width, i % width, B[i], C[i]);
+            }
+        }
+    }
+
     CHECK(cudaFree(d_A));
     CHECK(cudaFree(d_B));
+    CHECK(cudaFree(d_W));
+    CHECK(cudaFree(d_cols));
+    CHECK(cudaFree(d_C));
 
     free(A);
     free(B);
+    free(C);
 
     return 0;
 }
@@ -175,4 +253,6 @@ int main(void) {
 // CHECK:  375 -513    0  513 -254  510 -513    0  513 -510  510 -512    0  514 -514   -1  512 -511  514 -644
 // CHECK: -228  512 -510  254 -513    0  512 -510   -2  511 -512  513 -510   -2  512 -512    2  510 -257  290
 // CHECK: -634 -215  391 -533  333 -593 -238  368 -556 -202  409 -521  346 -579 -225  386 -544   68 -602 -306
+
+// CHECK-NOT: Mismatch
 
