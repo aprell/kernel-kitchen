@@ -11,11 +11,11 @@ __global__ void matmul(const float *A, const float *B, float *C, int M, int N, i
     int j = blockIdx.x * blockDim.x + threadIdx.x;
 
     if (i < M && j < N) {
-        float t = 0;
+        float s = 0;
         for (int k = 0; k < K; k++) {
-            t += A(i, k) * B(k, j);
+            s += A(i, k) * B(k, j);
         }
-        C(i, j) = t;
+        C(i, j) = s;
     }
 
     #undef A
@@ -49,7 +49,7 @@ int main(void) {
     CHECK(hipMemcpy(d_A, A[0], M * K * sizeof(float), hipMemcpyHostToDevice));
     CHECK(hipMemcpy(d_B, B[0], K * N * sizeof(float), hipMemcpyHostToDevice));
 
-    dim3 thread_blocks = dim3(ceil_div(K, 4), ceil_div(M, 2));
+    dim3 thread_blocks = dim3(ceil_div(N, 4), ceil_div(M, 2));
     dim3 threads_per_block = dim3(4, 2);
     matmul<<<thread_blocks, threads_per_block>>>(d_A, d_B, d_C, M, N, K);
 

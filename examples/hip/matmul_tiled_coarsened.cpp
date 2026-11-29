@@ -7,38 +7,46 @@
 // Thread coarsening
 #define COARSENING_FACTOR 4
 
+// Requires:
+//   M % TILE_WIDTH == 0
+//   N % (TILE_WIDTH * COARSENING_FACTOR) == 0
+//   K % TILE_WIDTH == 0
+// Launch:
+//   grid = dim3(N / (TILE_WIDTH * COARSENING_FACTOR), M / TILE_WIDTH)
+//   block = dim3(TILE_WIDTH, TILE_WIDTH)
+// -> No bounds checks (grid tiles matrices exactly)
+//
 __global__ void matmul(const float *A, const float *B, float *C, int M, int N, int K) {
     __shared__ float A_tile[TILE_WIDTH][TILE_WIDTH];
     __shared__ float B_tile[TILE_WIDTH][TILE_WIDTH];
 
-
     #define A(i, j) A[(i) * K + (j)] // M x K
     #define B(i, j) B[(i) * N + (j)] // K x N
     #define C(i, j) C[(i) * N + (j)] // M x N
+    (void)M;
 
-    int i = blockIdx.y * TILE_WIDTH + threadIdx.y;
-    int j = blockIdx.x * TILE_WIDTH * COARSENING_FACTOR + threadIdx.x;
-
-    if (i < M && j < N) {
-        int ii = threadIdx.y;
-        int jj = threadIdx.x;
-        float t[COARSENING_FACTOR] = {0};
-        for (int x = 0; x < K / TILE_WIDTH; x++) {
-            // Load tiles of A and B
-            A_tile[ii][jj] = A(i, x * TILE_WIDTH + jj);
-            for (int c = 0; c < COARSENING_FACTOR; c++) {
-                B_tile[ii][jj] = B(x * TILE_WIDTH + ii, j + c * TILE_WIDTH);
-                __syncthreads();
-                // Compute partial dot product
-                for (int k = 0; k < TILE_WIDTH; k++) {
-                    t[c] += A_tile[ii][k] * B_tile[k][jj];
-                }
-                __syncthreads();
-            }
-        }
+    int ii = threadIdx.y;
+    int jj = threadIdx.x;
+    int i = blockIdx.y * TILE_WIDTH + ii;
+    int j = blockIdx.x * TILE_WIDTH * COARSENING_FACTOR + jj;
+    // assert(i < M && j < N);
+    float s[COARSENING_FACTOR] = {0};
+    for (int t = 0; t < K / TILE_WIDTH; t++) {
+        // Load tiles of A and B
+        A_tile[ii][jj] = A(i, t * TILE_WIDTH + jj);
+        // Reuse A tile for COARSENING_FACTOR adjacent C tiles
         for (int c = 0; c < COARSENING_FACTOR; c++) {
-            C(i, j + c * TILE_WIDTH) = t[c];
+            B_tile[ii][jj] = B(t * TILE_WIDTH + ii, j + c * TILE_WIDTH);
+            __syncthreads();
+            // Compute partial dot product (no bank conflicts)
+            for (int k = 0; k < TILE_WIDTH; k++) {
+                s[c] += A_tile[ii][k] * B_tile[k][jj];
+            }
+            __syncthreads();
         }
+    }
+    for (int c = 0; c < COARSENING_FACTOR; c++) {
+        C(i, j + c * TILE_WIDTH) = s[c];
     }
 
     #undef A
@@ -49,7 +57,7 @@ __global__ void matmul(const float *A, const float *B, float *C, int M, int N, i
 int main(void) {
     int M = 40, N = 16, K = N;
     assert(M % TILE_WIDTH == 0);
-    assert(N % TILE_WIDTH == 0);
+    assert(N % (TILE_WIDTH * COARSENING_FACTOR) == 0);
     assert(K % TILE_WIDTH == 0);
 
     float **A = (float **)malloc_matrix(M, K);
@@ -76,7 +84,7 @@ int main(void) {
     CHECK(hipMemcpy(d_A, A[0], M * K * sizeof(float), hipMemcpyHostToDevice));
     CHECK(hipMemcpy(d_B, B[0], K * N * sizeof(float), hipMemcpyHostToDevice));
 
-    dim3 thread_blocks = dim3(ceil_div(K, TILE_WIDTH), ceil_div(M, TILE_WIDTH));
+    dim3 thread_blocks = dim3(N / (TILE_WIDTH * COARSENING_FACTOR), M / TILE_WIDTH);
     dim3 threads_per_block = dim3(TILE_WIDTH, TILE_WIDTH);
     matmul<<<thread_blocks, threads_per_block>>>(d_A, d_B, d_C, M, N, K);
 

@@ -3,34 +3,41 @@
 
 #define TILE_WIDTH 2
 
+// Requires:
+//   M % TILE_WIDTH == 0
+//   N % TILE_WIDTH == 0
+//   K % TILE_WIDTH == 0
+// Launch:
+//   grid = dim3(N / TILE_WIDTH, M / TILE_WIDTH)
+//   block = dim3(TILE_WIDTH, TILE_WIDTH)
+// -> No bounds checks (grid tiles matrices exactly)
+//
 KERNEL(matmul, (const float *A, const float *B, float *C, int M, int N, int K),
     __shared__ float A_tile[TILE_WIDTH][TILE_WIDTH];
     __shared__ float B_tile[TILE_WIDTH][TILE_WIDTH];)
-
     #define A(i, j) A[(i) * K + (j)] // M x K
     #define B(i, j) B[(i) * N + (j)] // K x N
     #define C(i, j) C[(i) * N + (j)] // M x N
+    (void)M;
 
-    int i = blockIdx.y * TILE_WIDTH + threadIdx.y;
-    int j = blockIdx.x * TILE_WIDTH + threadIdx.x;
-
-    if (i < M && j < N) {
-        int ii = threadIdx.y;
-        int jj = threadIdx.x;
-        float t = 0;
-        for (int x = 0; x < K / TILE_WIDTH; x++) {
-            // Load tiles of A and B
-            A_tile[ii][jj] = A(i, x * TILE_WIDTH + jj);
-            B_tile[ii][jj] = B(x * TILE_WIDTH + ii, j);
-            __syncthreads();
-            // Compute partial dot product
-            for (int k = 0; k < TILE_WIDTH; k++) {
-                t += A_tile[ii][k] * B_tile[k][jj];
-            }
-            __syncthreads();
+    int ii = threadIdx.y;
+    int jj = threadIdx.x;
+    int i = blockIdx.y * TILE_WIDTH + ii;
+    int j = blockIdx.x * TILE_WIDTH + jj;
+    // assert(i < M && j < N);
+    float s = 0;
+    for (int t = 0; t < K / TILE_WIDTH; t++) {
+        // Load tiles of A and B
+        A_tile[ii][jj] = A(i, t * TILE_WIDTH + jj);
+        B_tile[ii][jj] = B(t * TILE_WIDTH + ii, j);
+        __syncthreads();
+        // Compute partial dot product (no bank conflicts)
+        for (int k = 0; k < TILE_WIDTH; k++) {
+            s += A_tile[ii][k] * B_tile[k][jj];
         }
-        C(i, j) = t;
+        __syncthreads();
     }
+    C(i, j) = s;
 
     #undef A
     #undef B
@@ -67,7 +74,7 @@ int main(void) {
     CHECK(cudaMemcpy(d_A, A[0], M * K * sizeof(float), cudaMemcpyHostToDevice));
     CHECK(cudaMemcpy(d_B, B[0], K * N * sizeof(float), cudaMemcpyHostToDevice));
 
-    dim3 thread_blocks = dim3(ceil_div(K, TILE_WIDTH), ceil_div(M, TILE_WIDTH));
+    dim3 thread_blocks = dim3(N / TILE_WIDTH, M / TILE_WIDTH);
     dim3 threads_per_block = dim3(TILE_WIDTH, TILE_WIDTH);
     matmul(/* <<< */ thread_blocks, threads_per_block /* >>> */, d_A, d_B, d_C, M, N, K);
 
