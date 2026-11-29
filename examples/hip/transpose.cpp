@@ -55,13 +55,9 @@ int main(void) {
     dim3 thread_blocks = dim3(ceil_div(N, 2), ceil_div(M, 4));
     dim3 threads_per_block = dim3(2, 4);
     transpose_read_coalesced<<<thread_blocks, threads_per_block>>>(d_A, d_AT, M, N);
-
-    CHECK(hipMemcpy(AT[0], d_AT, N * M * sizeof(float), hipMemcpyDeviceToHost));
-
-    thread_blocks = dim3(ceil_div(N, 2), ceil_div(M, 4));
-    threads_per_block = dim3(2, 4);
     transpose_write_coalesced<<<thread_blocks, threads_per_block>>>(d_AT, d_ATT, N, M);
 
+    CHECK(hipMemcpy(AT[0], d_AT, N * M * sizeof(float), hipMemcpyDeviceToHost));
     CHECK(hipMemcpy(ATT[0], d_ATT, M * N * sizeof(float), hipMemcpyDeviceToHost));
 
     print_matrix(AT, N, M);

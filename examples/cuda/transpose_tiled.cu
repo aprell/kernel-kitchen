@@ -3,27 +3,33 @@
 
 #define TILE_WIDTH 2
 
+// Requires:
+//   M % TILE_WIDTH == 0
+//   N % TILE_WIDTH == 0
+// Launch:
+//   grid = dim3(N / TILE_WIDTH, M / TILE_WIDTH)
+//   block = dim3(TILE_WIDTH, TILE_WIDTH)
+// -> No bounds checks (grid tiles matrices exactly)
+//
 __global__ void transpose_read_write_coalesced(const float *A, float *AT, int M, int N) {
     __shared__ float A_tile[TILE_WIDTH][TILE_WIDTH];
-
 
     #define  A(i, j)  A[(i) * N + (j)] // M x N
     #define AT(i, j) AT[(i) * M + (j)] // N x M
 
-    int i = blockIdx.y * TILE_WIDTH + threadIdx.y;
-    int j = blockIdx.x * TILE_WIDTH + threadIdx.x;
-
-    if (i < M && j < N) {
-        int ii = threadIdx.y;
-        int jj = threadIdx.x;
-        A_tile[jj][ii] = A(i, j);
-        __syncthreads();
-        i = blockIdx.x * TILE_WIDTH + threadIdx.y;
-        j = blockIdx.y * TILE_WIDTH + threadIdx.x;
-        if (i < N && j < M) {
-            AT(i, j) = A_tile[ii][jj];
-        }
-    }
+    int ii = threadIdx.y;
+    int jj = threadIdx.x;
+    int i = blockIdx.y * TILE_WIDTH + ii;
+    int j = blockIdx.x * TILE_WIDTH + jj;
+    // assert(i < M && j < N);
+    // Coalesced read from global memory
+    A_tile[jj][ii] = A(i, j);
+    __syncthreads();
+    i = blockIdx.x * TILE_WIDTH + ii;
+    j = blockIdx.y * TILE_WIDTH + jj;
+    // assert(i < N && j < M);
+    // Coalesced write to global memory
+    AT(i, j) = A_tile[ii][jj];
 
     #undef A
     #undef AT
@@ -31,6 +37,9 @@ __global__ void transpose_read_write_coalesced(const float *A, float *AT, int M,
 
 int main(void) {
     int M = 10, N = 40;
+    assert(M % TILE_WIDTH == 0);
+    assert(N % TILE_WIDTH == 0);
+
     float **A = (float **)malloc_matrix(M, N);
     float **AT = (float **)malloc_matrix(N, M);
 
@@ -46,7 +55,7 @@ int main(void) {
 
     CHECK(cudaMemcpy(d_A, A[0], M * N * sizeof(float), cudaMemcpyHostToDevice));
 
-    dim3 thread_blocks = dim3(ceil_div(N, TILE_WIDTH), ceil_div(M, TILE_WIDTH));
+    dim3 thread_blocks = dim3(N / TILE_WIDTH, M / TILE_WIDTH);
     dim3 threads_per_block = dim3(TILE_WIDTH, TILE_WIDTH);
     transpose_read_write_coalesced<<<thread_blocks, threads_per_block>>>(d_A, d_AT, M, N);
 
